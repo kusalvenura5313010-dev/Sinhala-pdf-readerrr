@@ -1,0 +1,487 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_pdf_text/flutter_pdf_text.dart';
+import 'package:translator/translator.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const SinhalaPdfReaderApp());
+}
+
+class SinhalaPdfReaderApp extends StatefulWidget {
+  const SinhalaPdfReaderApp({super.key});
+
+  @override
+  State<SinhalaPdfReaderApp> createState() => _SinhalaPdfReaderAppState();
+}
+
+class _SinhalaPdfReaderAppState extends State<SinhalaPdfReaderApp> {
+  bool _isDarkMode = true;
+
+  void _toggleTheme() {
+    setState(() {
+      _isDarkMode = !_isDarkMode;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Sinhala PDF Reader',
+      debugShowCheckedModeBanner: false,
+      themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      theme: ThemeData(
+        brightness: Brightness.light,
+        colorSchemeSeed: Colors.indigo,
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        colorSchemeSeed: Colors.indigo,
+        useMaterial3: true,
+      ),
+      home: ReaderHomePage(
+        isDarkMode: _isDarkMode,
+        onToggleTheme: _toggleTheme,
+      ),
+    );
+  }
+}
+
+class ReaderHomePage extends StatefulWidget {
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
+
+  const ReaderHomePage({
+    super.key,
+    required this.isDarkMode,
+    required this.onToggleTheme,
+  });
+
+  @override
+  State<ReaderHomePage> createState() => _ReaderHomePageState();
+}
+
+class _ReaderHomePageState extends State<ReaderHomePage> {
+  final GoogleTranslator _translator = GoogleTranslator();
+
+  PDFDoc? _pdfDoc;
+  String _fileName = 'PDF පොතක් තෝරන්න';
+  int _totalPages = 0;
+  int _currentPage = 1;
+
+  bool _isFullScreen = false;
+  bool _isTranslating = false;
+  String? _errorMessage;
+
+  final Map<int, String> _translatedCache = {};
+  final Map<int, String> _englishCache = {};
+
+  double _fontSize = 18.0;
+
+  Future<void> _pickPdfFile() async {
+    try {
+      setState(() {
+        _errorMessage = null;
+      });
+
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+      );
+
+      if (result == null || result.files.single.path == null) {
+        return;
+      }
+
+      final file = File(result.files.single.path!);
+      final doc = await PDFDoc.fromFile(file);
+
+      _translatedCache.clear();
+      _englishCache.clear();
+
+      setState(() {
+        _pdfDoc = doc;
+        _fileName = result.files.single.name;
+        _totalPages = doc.length;
+        _currentPage = 1;
+      });
+
+      if (_totalPages > 0) {
+        await _loadAndTranslatePage(1);
+      } else {
+        setState(() {
+          _errorMessage = 'මෙම PDF ගොනුවේ පිටු හමු නොවීය.';
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _errorMessage = 'PDF ගොනුව විවෘත කිරීමේදී දෝෂයක් ඇති විය: $e';
+      });
+    }
+  }
+
+  Future<String> _translateLongText(String text) async {
+    final cleanText = text.trim();
+    if (cleanText.isEmpty) {
+      return '[මෙම පිටුවේ කියවිය හැකි අකුරු (Text) නොමැත - Scanned/Image පිටුවක් විය හැක.]';
+    }
+
+    const int maxChunkLength = 1500;
+    final List<String> chunks = [];
+
+    int start = 0;
+    while (start < cleanText.length) {
+      int end = start + maxChunkLength;
+      if (end >= cleanText.length) {
+        chunks.add(cleanText.substring(start));
+        break;
+      }
+
+      int breakIndex = cleanText.lastIndexOf(' ', end);
+      if (breakIndex <= start) {
+        breakIndex = end;
+      }
+      chunks.add(cleanText.substring(start, breakIndex));
+      start = breakIndex + 1;
+    }
+
+    final StringBuffer translatedBuffer = StringBuffer();
+    for (final chunk in chunks) {
+      if (chunk.trim().isEmpty) continue;
+      final translation = await _translator.translate(
+        chunk,
+        from: 'en',
+        to: 'si',
+      );
+      translatedBuffer.writeln(translation.text);
+      translatedBuffer.writeln();
+    }
+
+    return translatedBuffer.toString().trim();
+  }
+
+  Future<void> _loadAndTranslatePage(int pageNumber) async {
+    if (_pdfDoc == null || pageNumber < 1 || pageNumber > _totalPages) {
+      return;
+    }
+
+    setState(() {
+      _currentPage = pageNumber;
+      _errorMessage = null;
+    });
+
+    if (_translatedCache.containsKey(pageNumber)) {
+      setState(() {
+        _isTranslating = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isTranslating = true;
+    });
+
+    try {
+      String englishText;
+      if (_englishCache.containsKey(pageNumber)) {
+        englishText = _englishCache[pageNumber]!;
+      } else {
+        final PDFPage page = _pdfDoc!.pageAt(pageNumber);
+        englishText = await page.text;
+        _englishCache[pageNumber] = englishText;
+      }
+
+      final sinhalaText = await _translateLongText(englishText);
+      _translatedCache[pageNumber] = sinhalaText;
+
+      if (mounted && _currentPage == pageNumber) {
+        setState(() {
+          _isTranslating = false;
+        });
+      }
+    } catch (e) {
+      if (mounted && _currentPage == pageNumber) {
+        setState(() {
+          _isTranslating = false;
+          _errorMessage =
+              'පරිවර්තනය කිරීමේදී දෝෂයක් ඇති විය (Internet සම්බන්ධතාව පරීක්ෂා කරන්න): $e';
+        });
+      }
+    }
+  }
+
+  void _toggleFullScreen() {
+    setState(() {
+      _isFullScreen = !_isFullScreen;
+    });
+
+    if (_isFullScreen) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
+  Future<void> _goToPageDialog() async {
+    if (_totalPages == 0) return;
+    final controller = TextEditingController(text: _currentPage.toString());
+
+    final page = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('පිටුවට යන්න'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            hintText: '1 සිට $_totalPages දක්වා අංකයක් ඇතුළත් කරන්න',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('අවලංගු කරන්න'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(controller.text.trim());
+              if (parsed != null && parsed >= 1 && parsed <= _totalPages) {
+                Navigator.pop(context, parsed);
+              }
+            },
+            child: const Text('යන්න'),
+          ),
+        ],
+      ),
+    );
+
+    if (page != null) {
+      await _loadAndTranslatePage(page);
+    }
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentSinhalaText = _translatedCache[_currentPage] ?? '';
+
+    return Scaffold(
+      appBar: _isFullScreen
+          ? null
+          : AppBar(
+              title: Text(
+                _fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'PDF තෝරන්න',
+                  onPressed: _pickPdfFile,
+                  icon: const Icon(Icons.folder_open),
+                ),
+                IconButton(
+                  tooltip: widget.isDarkMode ? 'Light Mode' : 'Dark Mode',
+                  onPressed: widget.onToggleTheme,
+                  icon: Icon(
+                    widget.isDarkMode ? Icons.light_mode : Icons.dark_mode,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Full Screen Mode',
+                  onPressed: _toggleFullScreen,
+                  icon: const Icon(Icons.fullscreen),
+                ),
+              ],
+            ),
+      body: Stack(
+        children: [
+          Column(
+            children: [
+              if (!_isFullScreen && _totalPages > 0)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      InkWell(
+                        onTap: _goToPageDialog,
+                        child: Text(
+                          'පිටුව $_currentPage / $_totalPages (Jump)',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setState(() {
+                                _fontSize = (_fontSize - 2).clamp(14.0, 32.0);
+                              });
+                            },
+                            icon: const Icon(Icons.text_decrease),
+                          ),
+                          Text('${_fontSize.toInt()}'),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setState(() {
+                                _fontSize = (_fontSize + 2).clamp(14.0, 32.0);
+                              });
+                            },
+                            icon: const Icon(Icons.text_increase),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: _buildBodyContent(currentSinhalaText),
+              ),
+              if (_totalPages > 0)
+                SafeArea(
+                  top: false,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surface,
+                      border: Border(
+                        top: BorderSide(
+                          color: Theme.of(context).dividerColor,
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: (_currentPage > 1 && !_isTranslating)
+                              ? () => _loadAndTranslatePage(_currentPage - 1)
+                              : null,
+                          icon: const Icon(Icons.arrow_back),
+                          label: const Text('Previous'),
+                        ),
+                        Text(
+                          '$_currentPage / $_totalPages',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        ElevatedButton.icon(
+                          onPressed:
+                              (_currentPage < _totalPages && !_isTranslating)
+                                  ? () => _loadAndTranslatePage(_currentPage + 1)
+                                  : null,
+                          icon: const Icon(Icons.arrow_forward),
+                          label: const Text('Next'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (_isFullScreen)
+            Positioned(
+              top: 16,
+              right: 16,
+              child: FloatingActionButton.small(
+                tooltip: 'Exit Full Screen',
+                onPressed: _toggleFullScreen,
+                child: const Icon(Icons.fullscreen_exit),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBodyContent(String currentSinhalaText) {
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                _errorMessage!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+              const SizedBox(height: 16),
+              if (_pdfDoc != null)
+                FilledButton(
+                  onPressed: () => _loadAndTranslatePage(_currentPage),
+                  child: const Text('නැවත උත්සාහ කරන්න'),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_pdfDoc == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.picture_as_pdf, size: 72),
+              const SizedBox(height: 16),
+              const Text(
+                'ඉංග්‍රීසි PDF පොතක් තෝරා එය සිංහලෙන් කියවන්න',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: _pickPdfFile,
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Phone Storage එකෙන් PDF තෝරන්න'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_isTranslating) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text('පිටුව $_currentPage සිංහලට පරිවර්තනය වෙමින් පවතී...'),
+          ],
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(_isFullScreen ? 22 : 16),
+      child: SelectableText(
+        currentSinhalaText,
+        style: TextStyle(
+          fontSize: _fontSize,
+          height: 1.7,
+        ),
+      ),
+    );
+  }
+}
