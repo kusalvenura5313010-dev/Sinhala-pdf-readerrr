@@ -1,0 +1,56 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Backup lib/main.dart and pubspec.yaml
+        run: |
+          mkdir -p /tmp/app_backup
+          cp pubspec.yaml /tmp/app_backup/pubspec.yaml
+          cp lib/main.dart /tmp/app_backup/main.dart
+
+      - name: Create Android project scaffolding if missing
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create --org com.example --project-name sinhala_pdf_reader .
+          fi
+
+      - name: Restore custom pubspec.yaml and lib/main.dart
+        run: |
+          cp /tmp/app_backup/pubspec.yaml pubspec.yaml
+          mkdir -p lib
+          cp /tmp/app_backup/main.dart lib/main.dart
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinhala-pdf-reader-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
